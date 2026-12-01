@@ -3,7 +3,8 @@ from tiktok import TikTokSayfasi
 from instagram import InstagramSayfasi
 from youtube import YouTubeSayfasi
 from instagram_toplayici import InstagramToplayiciSayfasi
-from genel_indirici import GenelIndiriciSayfasi # YENİ EKLENEN MODÜL
+from genel_indirici import GenelIndiriciSayfasi
+from ayarlar import AyarlarSayfasi, genel_indiriciyi_bagla, medya_sayfasini_bagla  # YENİ: AYARLAR MODÜLÜ
 
 class AnaPencere(QMainWindow):
     def __init__(self):
@@ -64,16 +65,25 @@ class AnaPencere(QMainWindow):
         layout.setSpacing(0)
         
         self.sol_menu = QListWidget()
-        # YENİ MENÜ ELEMANI EKLENDİ
-        self.sol_menu.addItems(["📸 Instagram Medya", "▶️ YouTube", "🎵 TikTok", "👥 IG Toplayıcı", "⬇️ Genel İndirici"])
+        # YENİ: "⚙️ Ayarlar" EN SONA EKLENDİ
+        self.sol_menu.addItems(["📸 Instagram Medya", "▶️ YouTube", "🎵 TikTok", "👥 IG Toplayıcı", "⬇️ Genel İndirici", "⚙️ Ayarlar"])
         self.sol_menu.setFixedWidth(220)
         
         self.sayfalar = QStackedWidget()
-        self.sayfalar.addWidget(InstagramSayfasi())
-        self.sayfalar.addWidget(YouTubeSayfasi())
-        self.sayfalar.addWidget(TikTokSayfasi()) 
+        self.ig_sayfa = InstagramSayfasi()
+        self.yt_sayfa = YouTubeSayfasi()
+        self.tt_sayfa = TikTokSayfasi()
+        self.sayfalar.addWidget(self.ig_sayfa)
+        self.sayfalar.addWidget(self.yt_sayfa)
+        self.sayfalar.addWidget(self.tt_sayfa)
         self.sayfalar.addWidget(InstagramToplayiciSayfasi())
-        self.sayfalar.addWidget(GenelIndiriciSayfasi()) # YENİ SAYFA EKLENDİ
+        # YENİ: Genel İndirici artık değişkende tutuluyor, Ayarlar sayfası eklendi
+        self.genel_sayfa = GenelIndiriciSayfasi()
+        self.sayfalar.addWidget(self.genel_sayfa)
+        self.sayfalar.addWidget(AyarlarSayfasi())
+        genel_indiriciyi_bagla(self.genel_sayfa)  # YENİ: Ayarlar <-> Genel İndirici bağlantısı
+        for sayfa in (self.ig_sayfa, self.yt_sayfa, self.tt_sayfa):
+            medya_sayfasini_bagla(sayfa)  # YENİ: Ayarlar <-> Instagram/YouTube/TikTok
         
         layout.addWidget(self.sol_menu)
         layout.addWidget(self.sayfalar)
