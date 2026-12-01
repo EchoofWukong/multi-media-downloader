@@ -145,7 +145,8 @@ class IgMotor(QThread):
                 "name": isim,
                 "value": deger,
                 "domain": ".instagram.com",
-                "path": "/"
+                "path": "/",
+                "secure": True
             })
 
         with sync_playwright() as p:
@@ -157,8 +158,14 @@ class IgMotor(QThread):
             
             # 2. Çerezleri tarayıcıya ekle
             if playwright_cookies:
-                context.add_cookies(playwright_cookies)
-                self.ilerleme.emit(25, f"{len(playwright_cookies)} adet çerez tarayıcıya yüklendi.", "")
+                eklenen = 0
+                for c in playwright_cookies:
+                    try:
+                        context.add_cookies([c])
+                        eklenen += 1
+                    except Exception as e:
+                        self.hatalar.append(f"Çerez atlandı ({c['name']}): {str(e)[:60]}")
+                self.ilerleme.emit(25, f"{eklenen} adet çerez tarayıcıya yüklendi.", "")
             else:
                 self.ilerleme.emit(25, "Çerez bulunamadı, misafir modunda deneniyor...", "")
 
@@ -180,18 +187,36 @@ class IgMotor(QThread):
                     except Exception:
                         pass
 
+            # Önce doğrudan API (hızlı ve daha güvenilir)
+            try:
+                r_api = context.request.get(
+                    f"https://www.instagram.com/api/v1/users/web_profile_info/?username={user}",
+                    headers={"X-IG-App-ID": "936619743392459",
+                             "X-Requested-With": "XMLHttpRequest",
+                             "Referer": f"https://www.instagram.com/{user}/"},
+                    timeout=15000)
+                if r_api.ok:
+                    u_api = (r_api.json().get("data") or {}).get("user") or {}
+                    img_url = u_api.get("profile_pic_url_hd") or u_api.get("profile_pic_url")
+                else:
+                    self.hatalar.append(f"API yanıtı: HTTP {r_api.status}")
+            except Exception as e:
+                self.hatalar.append(f"API hatası: {str(e)[:80]}")
+
             page.on("response", handle_response)
             self.ilerleme.emit(40, f"@{user} profiline gidiliyor ve ağ dinleniyor...", "")
             
             try:
-                page.goto(f"https://www.instagram.com/{user}/", wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(4000)
+                if not img_url:
+                    page.goto(f"https://www.instagram.com/{user}/", wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(6000)
             except Exception as e:
                 self.hatalar.append(f"Tarayıcı hatası: {str(e)}")
 
             browser.close()
 
         if not img_url:
+            print("DETAY:", self.hatalar)
             raise RuntimeError(f"Profil fotoğrafı ağ trafiğinden yakalanamadı. Hesap kısıtlı olabilir veya çerez eksik.")
 
         self.ilerleme.emit(70, "HD Fotoğraf yakalandı, indiriliyor...", "")
