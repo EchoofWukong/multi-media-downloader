@@ -3,12 +3,14 @@ import json
 import requests
 import subprocess
 from urllib.parse import urlparse, unquote, parse_qs
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, 
-                             QPushButton, QProgressBar, QFileDialog, 
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
+                             QPushButton, QProgressBar, QFileDialog,
                              QMessageBox, QCheckBox, QListWidget, QListWidgetItem)
 from PyQt5.QtCore import QThread, pyqtSignal, Qt
+from url_dogrulayici import genel_indirici_dogrula
 
-GECMIS_DOSYASI = "genel_indirici_gecmis.json"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+GECMIS_DOSYASI = os.path.join(BASE_DIR, "genel_indirici_gecmis.json")
 
 TEHLIKELI_UZANTILAR = (
     ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse",
@@ -21,6 +23,11 @@ TEHLIKELI_UZANTILAR = (
 ISTEK_BASLIKLARI = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 }
+
+
+def _explorer_sec(yol):
+    norm_yol = os.path.normpath(yol)
+    subprocess.Popen(f'explorer /select,"{norm_yol}"', shell=True)
 
 
 class IndirmeThread(QThread):
@@ -159,7 +166,6 @@ class GenelIndiriciSayfasi(QWidget):
         self.gecmisi_yukle()
 
     def durdur(self):
-        """Gövde (gui.py) kapanırken aktif indirmeyi temiz sonlandırmak için çağırabilir."""
         if self.thread and self.thread.isRunning():
             self.thread.iptal_edildi = True
             self.thread.wait(1500)
@@ -209,11 +215,13 @@ class GenelIndiriciSayfasi(QWidget):
             self.gecmis_listesi.addItem(item)
 
     def indirme_baslat(self):
-        url = self.url_input.text().strip()
-        if not url:
-            QMessageBox.warning(self, "Hata", "Lütfen bir link girin!")
+        gecerli, sonuc = genel_indirici_dogrula(self.url_input.text())
+        if not gecerli:
+            self.durum_label.setText(f"⚠️ {sonuc}")
+            QMessageBox.warning(self, "Geçersiz İndirme Linki", sonuc)
             return
 
+        url = sonuc
         dosya_adi = "indirilen_dosya"
 
         try:
@@ -274,9 +282,9 @@ class GenelIndiriciSayfasi(QWidget):
 
                 try:
                     if ext.lower() in TEHLIKELI_UZANTILAR and not self.guvenlik_cb.isChecked():
-                        subprocess.Popen(['explorer', '/select,', os.path.normpath(kayit_yolu)])
+                        _explorer_sec(kayit_yolu)
                     else:
-                        os.startfile(kayit_yolu)
+                        os.startfile(os.path.normpath(kayit_yolu))
                 except Exception as e:
                     QMessageBox.warning(self, "Hata", f"Dosya açılamadı: {e}")
 
@@ -285,7 +293,7 @@ class GenelIndiriciSayfasi(QWidget):
 
         if dosya_yolu and os.path.exists(dosya_yolu):
             try:
-                subprocess.Popen(['explorer', '/select,', os.path.normpath(dosya_yolu)])
+                _explorer_sec(dosya_yolu)
             except Exception as e:
                 QMessageBox.warning(self, "Hata", f"Klasör açılamadı: {e}")
         else:
