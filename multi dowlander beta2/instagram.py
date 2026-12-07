@@ -1,63 +1,88 @@
-import os, re, requests
+import os
+import re
+import requests
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
-                             QLabel, QProgressBar, QFileDialog, QButtonGroup, QApplication, QComboBox)
+                             QLabel, QProgressBar, QFileDialog, QButtonGroup, QApplication, QComboBox, QMessageBox)
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 import yt_dlp
 import imageio_ffmpeg
 from playwright.sync_api import sync_playwright
+from url_dogrulayici import ig_medya_dogrula
 
 KLASOR = os.path.dirname(os.path.abspath(__file__))
 COOKIE_DOSYASI = os.path.join(KLASOR, "cookies.txt")
 SON_KLASOR_DOSYASI = os.path.join(KLASOR, "son_klasor.txt")
 
 MASAUSTU_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-MOBIL_UA = ("Instagram 275.0.0.27.98 Android (33/13; 420dpi; 1080x2400; samsung; "
-            "SM-G991B; o1s; exynos2100; en_US; 458229237)")
+               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
-# Kullanıcı adı değil, içerik linki olan yollar
-ayrilmis_yollar = {"p", "reel", "reels", "stories", "explore", "tv", "accounts", "direct"}
+AYRILMIS_YOLLAR = {"p", "reel", "reels", "stories", "explore", "tv", "accounts", "direct"}
+
 
 def son_klasoru_al():
-    if os.path.exists(SON_KLASOR_DOSYASI):
-        with open(SON_KLASOR_DOSYASI, "r", encoding="utf-8") as f:
-            klasor = f.read().strip()
-            if os.path.exists(klasor):
-                return klasor
+    try:
+        if os.path.exists(SON_KLASOR_DOSYASI):
+            with open(SON_KLASOR_DOSYASI, "r", encoding="utf-8") as f:
+                klasor = f.read().strip()
+                if os.path.isdir(klasor):
+                    return klasor
+    except Exception:
+        pass
     return os.path.join(os.path.expanduser("~"), "Desktop")
 
+
 def son_klasoru_kaydet(klasor):
-    with open(SON_KLASOR_DOSYASI, "w", encoding="utf-8") as f:
-        f.write(klasor)
+    try:
+        with open(SON_KLASOR_DOSYASI, "w", encoding="utf-8") as f:
+            f.write(klasor)
+    except Exception:
+        pass
+
 
 def cerez_oku():
-    """cookies.txt (Netscape) dosyasından instagram cookie'lerini {isim: değer} olarak okur."""
     cerezler = {}
     if not os.path.exists(COOKIE_DOSYASI):
         return cerezler
-    with open(COOKIE_DOSYASI, "r", encoding="utf-8", errors="ignore") as f:
-        for satir in f:
-            satir = satir.rstrip("\r\n")
-            if satir.startswith("#HttpOnly_"):
-                satir = satir[len("#HttpOnly_"):]
-            elif not satir.strip() or satir.startswith("#"):
-                continue
-            parca = satir.split("\t")
-            if len(parca) < 7:
-                parca = satir.split(None, 6)
-            if len(parca) >= 7 and "instagram.com" in parca[0]:
-                cerezler[parca[5]] = parca[6].strip()
+    try:
+        with open(COOKIE_DOSYASI, "r", encoding="utf-8", errors="ignore") as f:
+            for satir in f:
+                satir = satir.rstrip("\r\n")
+                if satir.startswith("#HttpOnly_"):
+                    satir = satir[len("#HttpOnly_"):]
+                elif not satir.strip() or satir.startswith("#"):
+                    continue
+                parca = satir.split("\t")
+                if len(parca) < 7:
+                    parca = satir.split(None, 6)
+                if len(parca) >= 7 and "instagram.com" in parca[0]:
+                    cerezler[parca[5]] = parca[6].strip()
+    except Exception:
+        pass
     return cerezler
 
+
 def kullanici_adi_bul(girdi):
-    """Link ya da @isim ya da düz isim -> kullanıcı adı. Bulamazsa None."""
     girdi = girdi.strip()
     m = re.search(r"instagram\.com/([\w.]+)", girdi)
     if m:
         ad = m.group(1)
-        return None if ad.lower() in ayrilmis_yollar else ad
+        return None if ad.lower() in AYRILMIS_YOLLAR else ad
     ad = girdi.strip("@").strip("/")
     return ad if re.fullmatch(r"[\w.]+", ad) else None
+
+
+def _hata_metni_temizle(hata):
+    temiz = re.sub(r"\x1b\[[0-9;]*m", "", str(hata)).strip()
+    alt = temiz.lower()
+    if "no video formats found" in alt:
+        return "Bu gönderide video bulunamadı (yalnızca fotoğraf içeren gönderi olabilir)."
+    if "login required" in alt or "rate-limit" in alt or "cookies" in alt:
+        return "Instagram girişi gerekli veya istek sınırı aşıldı (cookies.txt dosyasını güncelleyin)."
+    if "private" in alt or "not available" in alt or "404" in alt:
+        return "Gönderi gizli, silinmiş veya erişilemiyor."
+    if "timed out" in alt or "connection" in alt:
+        return "Bağlantı zaman aşımına uğradı. İnternet bağlantınızı kontrol edin."
+    return temiz[:110]
 
 
 class IgMotor(QThread):
@@ -65,8 +90,13 @@ class IgMotor(QThread):
 
     def __init__(self, url, mod, klasor, kalite):
         super().__init__()
-        self.url, self.mod, self.klasor, self.kalite = url, mod, klasor, kalite
+        self.url = url
+        self.mod = mod
+        self.klasor = klasor
+        self.kalite = kalite
         self.hatalar = []
+        self.indirilen_yol = None
+        self.iptal_edildi = False
 
     def run(self):
         try:
@@ -78,13 +108,14 @@ class IgMotor(QThread):
             else:
                 self.medya_indir(self.mod == "audio")
         except Exception as e:
-            print("HATA:", repr(e))
-            self.ilerleme.emit(0, f"Hata: {str(e)[:90]}", "")
+            if self.iptal_edildi:
+                self.ilerleme.emit(0, "İptal edildi.", "")
+            else:
+                self.ilerleme.emit(0, f"Hata: {_hata_metni_temizle(e)}", "")
 
-    # ------------------------------------------------------------------
-    # VİDEO / REELS / SES  (yt-dlp)
-    # ------------------------------------------------------------------
     def hook(self, d):
+        if self.iptal_edildi:
+            raise RuntimeError("İndirme kullanıcı tarafından iptal edildi.")
         if d["status"] == "downloading":
             t = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
             f = d["downloaded_bytes"] / t if t > 0 else 0
@@ -92,13 +123,31 @@ class IgMotor(QThread):
             h = f"{s / 1048576:.1f} MB/s" if s else ""
             self.ilerleme.emit(int(f * 100), f"İndiriliyor... %{int(f * 100)}", h)
         elif d["status"] == "finished":
-            self.ilerleme.emit(100, "Bitti ✔", "")
+            dosya = d.get("filename")
+            if dosya:
+                self.indirilen_yol = dosya
+            self.ilerleme.emit(95, "Dosya işleniyor...", "")
+
+    def pp_hook(self, d):
+        if d.get("status") == "finished":
+            fp = (d.get("info_dict") or {}).get("filepath")
+            if fp and os.path.isfile(fp):
+                self.indirilen_yol = fp
 
     def medya_indir(self, is_mp3):
         if "instagram.com" not in self.url:
-            raise RuntimeError("Video/ses için Instagram linki gir.")
+            raise RuntimeError("Video veya ses için geçerli bir Instagram linki girin.")
 
-        opts = {"noplaylist": True, "quiet": True, "progress_hooks": [self.hook]}
+        opts = {
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "no_color": True,
+            "socket_timeout": 20,
+            "retries": 3,
+            "progress_hooks": [self.hook],
+            "postprocessor_hooks": [self.pp_hook],
+        }
         if os.path.exists(COOKIE_DOSYASI):
             opts["cookiefile"] = COOKIE_DOSYASI
 
@@ -117,28 +166,40 @@ class IgMotor(QThread):
             opts["outtmpl"] = os.path.join(self.klasor, "%(uploader)s_%(id)s (Ses).%(ext)s")
             opts["format"] = "bestaudio[ext=m4a]/bestaudio/best"
             if ffmpeg_var:
-                opts["postprocessors"] = [{"key": "FFmpegExtractAudio",
-                                           "preferredcodec": "mp3", "preferredquality": "192"}]
+                opts["postprocessors"] = [{
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": "mp3",
+                    "preferredquality": "192"
+                }]
         else:
             opts["outtmpl"] = os.path.join(self.klasor, "%(uploader)s_%(id)s (Instagram).%(ext)s")
             opts["format"] = "best[ext=mp4]/best"
 
         with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.download([temiz_url])
+            info = ydl.extract_info(temiz_url, download=True)
+            if info:
+                hazir = ydl.prepare_filename(info)
+                if is_mp3 and ffmpeg_var:
+                    hazir = os.path.splitext(hazir)[0] + ".mp3"
+                elif not is_mp3 and not os.path.isfile(hazir):
+                    mp4_aday = os.path.splitext(hazir)[0] + ".mp4"
+                    if os.path.isfile(mp4_aday):
+                        hazir = mp4_aday
+                if os.path.isfile(hazir):
+                    self.indirilen_yol = hazir
 
-    # ------------------------------------------------------------------
-    # PROFİL FOTOĞRAFI  (Playwright Network Interception ile)
-    # ------------------------------------------------------------------
+        if not self.iptal_edildi:
+            self.ilerleme.emit(100, "Bitti ✔", "")
+
     def profil_indir(self):
         user = kullanici_adi_bul(self.url)
         if not user:
-            raise RuntimeError("Profil linki veya kullanıcı adı gir.")
+            raise RuntimeError("Profil linki veya kullanıcı adı girin.")
 
-        self.ilerleme.emit(15, "Gizli tarayıcı başlatılıyor...", "")
+        self.ilerleme.emit(15, "Profil bilgileri sorgulanıyor...", "")
         img_url = None
 
-        # 1. Eski çerez sistemini Playwright formatına çeviriyoruz
-        cerez_dict = cerez_oku() 
+        cerez_dict = cerez_oku()
         playwright_cookies = []
         for isim, deger in cerez_dict.items():
             playwright_cookies.append({
@@ -150,86 +211,99 @@ class IgMotor(QThread):
             })
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
-            context = browser.new_context(
-                user_agent=MASAUSTU_UA,
-                viewport={"width": 1280, "height": 800}
-            )
-            
-            # 2. Çerezleri tarayıcıya ekle
-            if playwright_cookies:
-                eklenen = 0
-                for c in playwright_cookies:
-                    try:
-                        context.add_cookies([c])
-                        eklenen += 1
-                    except Exception as e:
-                        self.hatalar.append(f"Çerez atlandı ({c['name']}): {str(e)[:60]}")
-                self.ilerleme.emit(25, f"{eklenen} adet çerez tarayıcıya yüklendi.", "")
-            else:
-                self.ilerleme.emit(25, "Çerez bulunamadı, misafir modunda deneniyor...", "")
-
-            page = context.new_page()
-
-            def handle_response(response):
-                nonlocal img_url
-                url = response.url
-                if ("/graphql" in url or "/api/v1/" in url) and response.request.resource_type in ["fetch", "xhr"]:
-                    try:
-                        json_data = response.json()
-                        if "data" in json_data and "user" in json_data["data"]:
-                            u = json_data["data"]["user"]
-                            if u.get("username", "").lower() == user.lower():
-                                img_url = u.get("hd_profile_pic_url_info", {}).get("url") or u.get("profile_pic_url_hd") or u.get("profile_pic_url")
-                        elif "user" in json_data and "hd_profile_pic_url_info" in json_data["user"]:
-                            u = json_data["user"]
-                            img_url = u.get("hd_profile_pic_url_info", {}).get("url")
-                    except Exception:
-                        pass
-
-            # Önce doğrudan API (hızlı ve daha güvenilir)
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             try:
-                r_api = context.request.get(
-                    f"https://www.instagram.com/api/v1/users/web_profile_info/?username={user}",
-                    headers={"X-IG-App-ID": "936619743392459",
-                             "X-Requested-With": "XMLHttpRequest",
-                             "Referer": f"https://www.instagram.com/{user}/"},
-                    timeout=15000)
-                if r_api.ok:
-                    u_api = (r_api.json().get("data") or {}).get("user") or {}
-                    img_url = u_api.get("profile_pic_url_hd") or u_api.get("profile_pic_url")
+                context = browser.new_context(
+                    user_agent=MASAUSTU_UA,
+                    viewport={"width": 1280, "height": 800}
+                )
+
+                if playwright_cookies:
+                    eklenen = 0
+                    for c in playwright_cookies:
+                        try:
+                            context.add_cookies([c])
+                            eklenen += 1
+                        except Exception as e:
+                            self.hatalar.append(f"Çerez atlandı ({c['name']}): {str(e)[:60]}")
+                    self.ilerleme.emit(25, f"{eklenen} adet çerez yüklendi, kontrol ediliyor...", "")
                 else:
-                    self.hatalar.append(f"API yanıtı: HTTP {r_api.status}")
-            except Exception as e:
-                self.hatalar.append(f"API hatası: {str(e)[:80]}")
+                    self.ilerleme.emit(25, "Çerez bulunamadı, misafir modunda sorgulanıyor...", "")
 
-            page.on("response", handle_response)
-            self.ilerleme.emit(40, f"@{user} profiline gidiliyor ve ağ dinleniyor...", "")
-            
-            try:
-                if not img_url:
-                    page.goto(f"https://www.instagram.com/{user}/", wait_until="domcontentloaded", timeout=30000)
-                    page.wait_for_timeout(6000)
-            except Exception as e:
-                self.hatalar.append(f"Tarayıcı hatası: {str(e)}")
+                if self.iptal_edildi:
+                    return
 
-            browser.close()
+                try:
+                    r_api = context.request.get(
+                        f"https://www.instagram.com/api/v1/users/web_profile_info/?username={user}",
+                        headers={
+                            "X-IG-App-ID": "936619743392459",
+                            "X-Requested-With": "XMLHttpRequest",
+                            "Referer": f"https://www.instagram.com/{user}/"
+                        },
+                        timeout=15000
+                    )
+                    if r_api.ok:
+                        u_api = (r_api.json().get("data") or {}).get("user") or {}
+                        img_url = u_api.get("profile_pic_url_hd") or u_api.get("profile_pic_url")
+                    else:
+                        self.hatalar.append(f"API yanıtı: HTTP {r_api.status}")
+                except Exception as e:
+                    self.hatalar.append(f"API hatası: {str(e)[:80]}")
+
+                if not img_url and not self.iptal_edildi:
+                    page = context.new_page()
+
+                    def handle_response(response):
+                        nonlocal img_url
+                        url = response.url
+                        if ("/graphql" in url or "/api/v1/" in url) and response.request.resource_type in ["fetch", "xhr"]:
+                            try:
+                                json_data = response.json()
+                                if "data" in json_data and "user" in json_data["data"]:
+                                    u = json_data["data"]["user"]
+                                    if u.get("username", "").lower() == user.lower():
+                                        img_url = (
+                                            u.get("hd_profile_pic_url_info", {}).get("url")
+                                            or u.get("profile_pic_url_hd")
+                                            or u.get("profile_pic_url")
+                                        )
+                                elif "user" in json_data and "hd_profile_pic_url_info" in json_data["user"]:
+                                    u = json_data["user"]
+                                    img_url = u.get("hd_profile_pic_url_info", {}).get("url")
+                            except Exception:
+                                pass
+
+                    page.on("response", handle_response)
+                    self.ilerleme.emit(45, f"@{user} profili yükleniyor...", "")
+                    try:
+                        page.goto(f"https://www.instagram.com/{user}/", wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_timeout(4500)
+                        if not img_url:
+                            og_img = page.locator('meta[property="og:image"]').get_attribute("content")
+                            if og_img and "http" in og_img:
+                                img_url = re.sub(r"s\d+x\d+/", "", og_img)
+                    except Exception as e:
+                        self.hatalar.append(f"Tarayıcı hatası: {str(e)[:80]}")
+            finally:
+                browser.close()
+
+        if self.iptal_edildi:
+            return
 
         if not img_url:
-            print("DETAY:", self.hatalar)
-            raise RuntimeError(f"Profil fotoğrafı ağ trafiğinden yakalanamadı. Hesap kısıtlı olabilir veya çerez eksik.")
+            raise RuntimeError("Profil fotoğrafı alınamadı. Kullanıcı adı hatalı, hesap gizli veya cookies.txt eksik.")
 
-        self.ilerleme.emit(70, "HD Fotoğraf yakalandı, indiriliyor...", "")
+        self.ilerleme.emit(75, "HD profil fotoğrafı indiriliyor...", "")
         r = requests.get(img_url, headers={"User-Agent": MASAUSTU_UA}, timeout=20)
-        
         if r.status_code != 200 or not r.content:
             raise RuntimeError(f"Fotoğraf indirilemedi (HTTP {r.status_code}).")
 
         yol = os.path.join(self.klasor, f"{user}_profil.jpg")
         with open(yol, "wb") as f:
             f.write(r.content)
-            
-        print("Kaydedildi:", yol, f"({len(r.content) // 1024} KB)")
+
+        self.indirilen_yol = yol
         self.ilerleme.emit(100, "Kaydedildi ✔", "")
 
 
@@ -252,12 +326,15 @@ class InstagramSayfasi(QWidget):
 
         url_layout = QHBoxLayout()
         self.url_input = QLineEdit()
-        self.url_input.setPlaceholderText("Link veya Kullanıcı Adı Girin...")
+        self.url_input.setPlaceholderText("Instagram Gönderi, Reels veya Hikaye Linki Girin...")
+        self.url_input.setClearButtonEnabled(True)
         self.url_input.setFixedHeight(48)
+        self.url_input.returnPressed.connect(self.baslat)
+
         btn_yapistir = QPushButton("Yapıştır")
         btn_yapistir.setProperty("class", "normal")
         btn_yapistir.setFixedSize(100, 48)
-        btn_yapistir.clicked.connect(lambda: self.url_input.setText(QApplication.clipboard().text()))
+        btn_yapistir.clicked.connect(lambda: self.url_input.setText(QApplication.clipboard().text().strip()))
         url_layout.addWidget(self.url_input)
         url_layout.addWidget(btn_yapistir)
         layout.addLayout(url_layout)
@@ -276,13 +353,14 @@ class InstagramSayfasi(QWidget):
             self.grup.addButton(btn, idx)
             kart_layout.addWidget(btn)
         self.btn_video.setChecked(True)
+        self.grup.buttonClicked.connect(self._mod_guncelle)
         layout.addLayout(kart_layout)
         layout.addSpacing(10)
 
         self.kalite_kutu = QComboBox()
-        self.kalite_kutu.addItems(["En İyi Kalite (Otomatik)"])
+        self.kalite_kutu.addItems(["En İyi Kalite (MP4 - Otomatik)"])
         self.kalite_kutu.setFixedHeight(44)
-        self.kalite_kutu.setEnabled(False) 
+        self.kalite_kutu.setEnabled(False)
         layout.addWidget(self.kalite_kutu)
         layout.addSpacing(15)
 
@@ -307,7 +385,8 @@ class InstagramSayfasi(QWidget):
         layout.addSpacing(15)
 
         durum_layout = QHBoxLayout()
-        self.lbl_durum = QLabel("Hazır")
+        cerez_durum = "Hazır (cookies.txt aktif)" if os.path.exists(COOKIE_DOSYASI) else "Hazır (cookies.txt bulunamadı)"
+        self.lbl_durum = QLabel(cerez_durum)
         self.lbl_durum.setProperty("class", "alt_metin")
         self.lbl_hiz = QLabel("")
         self.lbl_hiz.setProperty("class", "alt_metin")
@@ -323,6 +402,22 @@ class InstagramSayfasi(QWidget):
 
         self.motor = None
 
+    def _mod_guncelle(self):
+        if self.btn_profil.isChecked():
+            self.url_input.setPlaceholderText("Instagram Profil Linki veya Kullanıcı Adı Girin (Örn: natgeo)")
+            self.kalite_kutu.setItemText(0, "Orijinal HD Profil Fotoğrafı (JPG)")
+        elif self.btn_ses.isChecked():
+            self.url_input.setPlaceholderText("Sesi İndirilecek Instagram Gönderi veya Reels Linki Girin...")
+            self.kalite_kutu.setItemText(0, "Yüksek Kalite Ses (MP3 - 192 kbps)")
+        else:
+            self.url_input.setPlaceholderText("Instagram Gönderi, Reels veya Hikaye Linki Girin...")
+            self.kalite_kutu.setItemText(0, "En İyi Kalite (MP4 - Otomatik)")
+
+    def durdur(self):
+        if self.motor and self.motor.isRunning():
+            self.motor.iptal_edildi = True
+            self.motor.wait(1500)
+
     def klasor_sec(self):
         secilen = QFileDialog.getExistingDirectory(self, "Kayıt Yeri Seç")
         if secilen:
@@ -330,15 +425,29 @@ class InstagramSayfasi(QWidget):
             son_klasoru_kaydet(secilen)
 
     def baslat(self):
-        u, k = self.url_input.text().strip(), self.klasor_input.text().strip()
-        if not u:
-            self.lbl_durum.setText("Lütfen link girin!")
+        if self.motor and self.motor.isRunning():
             return
+
+        ham_girdi = self.url_input.text().strip()
+        k = self.klasor_input.text().strip()
         m = "audio" if self.btn_ses.isChecked() else "photo" if self.btn_profil.isChecked() else "video"
+
+        gecerli, sonuc = ig_medya_dogrula(ham_girdi, m)
+        if not gecerli:
+            self.lbl_durum.setText(f"⚠️ {sonuc}")
+            self.lbl_hiz.setText("")
+            QMessageBox.warning(self, "Geçersiz Bağlantı / Seçim", sonuc)
+            return
+
+        if not k or not os.path.isdir(k):
+            uyari = "Geçerli bir kayıt klasörü seçin!"
+            self.lbl_durum.setText(f"⚠️ {uyari}")
+            QMessageBox.warning(self, "Klasör Hatası", uyari)
+            return
 
         self.btn_indir.setEnabled(False)
         self.bar.setValue(0)
-        self.motor = IgMotor(u, m, k, self.kalite_kutu.currentText())
+        self.motor = IgMotor(sonuc, m, k, self.kalite_kutu.currentText())
         self.motor.ilerleme.connect(
             lambda y, t, h: (self.bar.setValue(y), self.lbl_durum.setText(t), self.lbl_hiz.setText(h)))
         self.motor.finished.connect(lambda: self.btn_indir.setEnabled(True))
